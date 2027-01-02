@@ -55,16 +55,32 @@ export interface LoginOptions {
   email: boolean;
 }
 
-/** The server's sign-in options; null when it can't be reached (the form then offers the code field anyway). */
-export async function loginOptions(): Promise<LoginOptions | null> {
+const OPTIONS_TIMEOUT_MS = 6_000;
+/** Waits before each further try, so a brief connection drop mends itself. */
+const OPTIONS_RETRY_MS = [500, 2_000];
+
+async function fetchLoginOptions(): Promise<LoginOptions | null> {
   try {
-    const res = await fetch('/api/login');
+    const res = await fetch('/api/login', { cache: 'no-store', signal: AbortSignal.timeout(OPTIONS_TIMEOUT_MS) });
     if (!res.ok) return null;
-    const body = (await res.json()) as Partial<LoginOptions>;
-    return { mfa: body.mfa === true, email: body.email === true };
+    const body = (await res.json()) as Partial<LoginOptions> | null;
+    // Anything else isn't Ledger's answer (a Wi-Fi sign-in page, say): never guess from it.
+    if (typeof body?.mfa !== 'boolean' || typeof body.email !== 'boolean') return null;
+    return { mfa: body.mfa, email: body.email };
   } catch {
     return null;
   }
+}
+
+/** The server's sign-in options, trying three times; null when it can't be reached. */
+export async function loginOptions(): Promise<LoginOptions | null> {
+  let options = await fetchLoginOptions();
+  for (const wait of OPTIONS_RETRY_MS) {
+    if (options) break;
+    await new Promise((resolve) => setTimeout(resolve, wait));
+    options = await fetchLoginOptions();
+  }
+  return options;
 }
 
 export async function login(password: string, code?: string, email?: string): Promise<LoginResult> {

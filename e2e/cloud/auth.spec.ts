@@ -7,6 +7,7 @@ test.beforeEach(async ({ context }) => {
   await cloud.install(context);
 });
 
+const UNREACHABLE = "Can't reach Ledger's server — check your connection";
 type Page = import('@playwright/test').Page;
 const unlock = (page: Page) => page.getByRole('button', { name: 'Unlock' });
 /** Every Ledger key left in this browser's storage (null while the page is reloading, so polls retry). */
@@ -107,13 +108,62 @@ test.describe('cloud build: sign-in and sessions', () => {
     await expect(page.getByText('Too many attempts — try again in a few minutes')).toBeVisible();
   });
 
-  test("explains when the server can't be reached", async ({ page }) => {
-    cloud.broken = true;
+  test("explains when the server can't be reached while signing in", async ({ page }) => {
     await seed(page, null);
     await page.goto('dashboard');
     await page.getByPlaceholder('Password').fill(PASSWORD);
+    cloud.broken = true;
     await unlock(page).click();
-    await expect(page.getByText("Can't reach Ledger's server — check your connection")).toBeVisible();
+    await expect(page.getByText(UNREACHABLE)).toBeVisible();
+  });
+
+  test('never guesses the fields: with no answer it says so, and Try again brings the right form', async ({ page }) => {
+    cloud.emailLogin = true;
+    cloud.mfaOff = true;
+    cloud.down = true;
+    await seed(page, null);
+    await page.goto('dashboard');
+    await expect(page.getByText('Connecting…')).toBeVisible();
+    await expect(page.locator('input')).toHaveCount(0);
+    await expect(page.getByText(UNREACHABLE)).toBeVisible();
+    await expect(page.locator('input')).toHaveCount(0);
+
+    cloud.down = false;
+    await page.getByRole('button', { name: 'Try again' }).click();
+    await expect(page.getByLabel('Email')).toBeVisible();
+    await expect(page.getByPlaceholder('Password')).toBeVisible();
+    await expect(page.getByLabel('Authenticator code')).toHaveCount(0);
+  });
+
+  test('asks again by itself when the connection comes back', async ({ page }) => {
+    cloud.emailLogin = true;
+    cloud.down = true;
+    await seed(page, null);
+    await page.goto('dashboard');
+    await expect(page.getByText(UNREACHABLE)).toBeVisible();
+    cloud.down = false;
+    await page.evaluate(() => window.dispatchEvent(new Event('online')));
+    await expect(page.getByLabel('Email')).toBeVisible();
+  });
+
+  test("retries by itself after an error and an answer that isn't Ledger's", async ({ page }) => {
+    cloud.emailLogin = true;
+    cloud.mfaOff = true;
+    cloud.optionFaults = ['error', 'foreign'];
+    await seed(page, null);
+    await page.goto('dashboard');
+    await expect(page.getByLabel('Email')).toBeVisible();
+    await expect(page.getByLabel('Authenticator code')).toHaveCount(0);
+    expect(cloud.optionRequests).toBe(3);
+  });
+
+  test('gives up on a request that never answers, and asks again', async ({ page }) => {
+    cloud.emailLogin = true;
+    cloud.optionFaults = ['hang'];
+    await seed(page, null);
+    await page.goto('dashboard');
+    await expect(page.getByLabel('Email')).toBeVisible({ timeout: 15_000 });
+    expect(cloud.optionRequests).toBe(2);
   });
 
   test("signs in and merges the cloud copy with this browser's data", async ({ page }) => {
@@ -193,7 +243,7 @@ test.describe('cloud build: sign-in and sessions', () => {
 
     await page.getByRole('button', { name: 'This device' }).click();
     await page.getByRole('button', { name: 'Sign out anyway' }).click();
-    await expect(unlock(page)).toBeVisible();
+    await expect(page.getByText(UNREACHABLE)).toBeVisible(); // signed out, and still offline
     await expect.poll(() => ledgerKeys(page)).toEqual([]);
   });
 
