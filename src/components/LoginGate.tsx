@@ -16,25 +16,53 @@ export function LoginGate({ children }: { children: ReactNode }) {
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [code, setCode] = useState('');
-  // What the server asks for; null = not known (offline): offer the code field anyway.
-  const [options, setOptions] = useState<LoginOptions | null>(null);
+  // What the server asks for. Until it has answered there is no form: a guess could show the wrong
+  // fields, and signing in with those fails even with the right password.
+  const [options, setOptions] = useState<LoginOptions | 'connecting' | 'unreachable'>('connecting');
   const [error, setError] = useState<string | null>(null);
   const [checking, setChecking] = useState(false);
 
   useEffect(() => {
-    if (unlocked) return;
+    if (unlocked || options !== 'connecting') return;
     let live = true;
-    void loginOptions().then((o) => live && setOptions(o));
+    void loginOptions().then((o) => live && setOptions(o ?? 'unreachable'));
     return () => {
       live = false;
     };
-  }, [unlocked]);
+  }, [unlocked, options]);
+
+  // Back online: ask again without waiting for the button.
+  useEffect(() => {
+    if (options !== 'unreachable') return;
+    const retry = () => setOptions('connecting');
+    window.addEventListener('online', retry);
+    return () => window.removeEventListener('online', retry);
+  }, [options]);
 
   if (unlocked) return <>{children}</>;
 
-  const mfa = options?.mfa ?? null;
-  const askCode = mfa !== false;
-  const askEmail = options?.email === true;
+  if (typeof options === 'string') {
+    return (
+      <div className={s.scrim}>
+        <div className={s.dialog}>
+          <div className={s.mark} />
+          <div className={s.title}>Ledger</div>
+          {options === 'connecting' ? (
+            <div className={s.hint} role="status">Connecting…</div>
+          ) : (
+            <>
+              <div className={s.error} role="alert">{ERRORS.unavailable}</div>
+              <button type="button" className={s.button} onClick={() => setOptions('connecting')}>
+                Try again
+              </button>
+            </>
+          )}
+        </div>
+      </div>
+    );
+  }
+
+  const { mfa: askCode, email: askEmail } = options;
 
   async function handleSubmit(e: FormEvent) {
     e.preventDefault();
@@ -115,7 +143,7 @@ export function LoginGate({ children }: { children: ReactNode }) {
         <button
           type="submit"
           className={s.button}
-          disabled={checking || !password || (mfa === true && !code.trim()) || (askEmail && !email.trim())}
+          disabled={checking || !password || (askCode && !code.trim()) || (askEmail && !email.trim())}
         >
           {checking ? 'Checking…' : 'Unlock'}
         </button>

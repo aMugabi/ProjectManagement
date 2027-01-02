@@ -44,6 +44,10 @@ export class FakeCloud {
   emailLogin = false;
   /** AUTH_MFA=off on the server: no code is asked for or checked. */
   mfaOff = false;
+  /** Answers to give GET /api/login instead of the real one, in order: an error, no answer, or not Ledger's. */
+  optionFaults: ('error' | 'hang' | 'foreign')[] = [];
+  /** How many times the sign-in form asked what to show. */
+  optionRequests = 0;
   loginBodies: { email?: string; password?: string; code?: string }[] = [];
 
   async install(context: BrowserContext) {
@@ -55,6 +59,13 @@ export class FakeCloud {
   }
 
   private async handle(route: Route) {
+    if (route.request().method() === 'GET' && new URL(route.request().url()).pathname === '/api/login') {
+      this.optionRequests++;
+      const fault = this.optionFaults.shift();
+      if (fault === 'hang') return;
+      if (fault === 'error') return this.json(route, 500, { error: 'boom' });
+      if (fault === 'foreign') return this.json(route, 200, { portal: 'sign in to the Wi-Fi' });
+    }
     if (this.down) return route.abort('internetdisconnected');
     if (this.broken) return this.json(route, 500, { error: 'boom' });
 
